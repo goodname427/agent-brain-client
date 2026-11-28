@@ -496,6 +496,7 @@ def supervise_stdio(
     drain_acked = False
     drain_sequence = 0
     parked = idle_timeout is not None
+    catalog_refresh_pending = False
     serial_target = None
     last_activity = time.monotonic()
     last_good = initial
@@ -742,9 +743,10 @@ def supervise_stdio(
             if candidate is not None and candidate.contract is None and now >= candidate.deadline:
                 close_candidate("worker-readiness-timeout")
                 flush_waiting()
-            if parked and waiting and binding_ready():
-                # The earlier worker has already exited. On wake, a newly
-                # verified compatible worker may use the existing host session.
+            if parked and (waiting or catalog_refresh_pending) and binding_ready():
+                # A changed allowlist can require notification before the host
+                # sends another request. Business-only releases still wait.
+                catalog_refresh_pending = False
                 target = latest if latest == last_good or registration_current() else last_good
                 if (
                     not target
@@ -752,12 +754,16 @@ def supervise_stdio(
                     or target.cache_abi != last_good.cache_abi
                 ):
                     target = last_good
+                if not waiting and target.fingerprint == last_good.fingerprint:
+                    continue
                 try:
                     active = start(target, protocol)
                 except (OSError, RuntimeError):
                     report("worker-start-failed")
                     if target != last_good:
                         rejected = target.fingerprint
+                        if not waiting:
+                            continue
                         try:
                             active = start(last_good, protocol)
                         except (OSError, RuntimeError):
@@ -855,6 +861,7 @@ def supervise_stdio(
                         active.close_input()
             elif owner is release:
                 latest = line
+                catalog_refresh_pending = bool(latest and latest.enabled_tools != last_good.enabled_tools)
                 if active is not None and active.contract is not None:
                     publish(active)
                 if serial_target is not None and serial_target != latest:

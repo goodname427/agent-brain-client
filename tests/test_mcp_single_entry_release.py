@@ -334,15 +334,18 @@ class DynamicSingleEntryPair(SingleEntryFixture):
         self.assertFalse((self.root / "initialized-B").exists())
         self.assertIsNone(self.broker.poll())
 
-    def test_parked_connection_wakes_with_the_cross_contract_catalog(self):
+    def test_parked_catalog_changes_notify_before_the_next_host_request(self):
         self.await_marker("retired-A")
         self.assertIsNone(self.broker.poll())
         self.activate("B")
-        time.sleep(0.15)
-        self.assertFalse((self.root / "spawn-B").exists())
-        self.call(3, "read")
-        self.assertEqual(self.receive(3)["result"]["worker"], "B")
+        self.await_marker("spawn-B")
         self.assertEqual(self.notifications.get(timeout=8)["method"], "notifications/tools/list_changed")
+        self.assertFalse((self.root / "initialized-B").exists())
+        self.send("tools/list", 3)
+        self.assertEqual({tool["name"] for tool in self.receive(3)["result"]["tools"]},
+                         {"fixture", "added", "changed"})
+        self.call(4, "read")
+        self.assertEqual(self.receive(4)["result"]["worker"], "B")
         self.assertIsNone(self.broker.poll())
 
 
