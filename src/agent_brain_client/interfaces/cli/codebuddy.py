@@ -156,7 +156,7 @@ def main(argv=None, *, verified_release=False):
                 with control.activate(check_on_exit=False):
                     output, state = runtime.hook(home, sys.stdin.buffer, core=core,
                         defer=lambda turn: schedule_assistant_completion(home, turn),
-                        observe=observation.update, verified_release=verified_release)
+                        observe=observation.update)
             finally:
                 control.close()
             state["cli_timing_ms"] = {

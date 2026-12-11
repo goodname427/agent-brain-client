@@ -673,7 +673,14 @@ def capture_enabled(settings):
 
 
 def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_release=False):
-    if not active(p):
+    from agent_brain_client.adapters.storage.project_settings import source_active
+    from agent_brain_client.application.collection.routing import project_hook_route
+
+    route = project_hook_route(
+        p["source_mode"],
+        active=active(p) and source_active(p["device_home"], p["project_root"], p["harness"]),
+    )
+    if route.recall != "project":
         return {}
     started = time.monotonic()
     raw = sys.stdin.buffer.read(1048577)
@@ -689,7 +696,7 @@ def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_releas
         from agent_brain_client.adapters.harnesses.codebuddy.transcript import PendingTranscript
         if payload.get("hook_event_name") == "Stop" and payload.get("stop_hook_active") is not False:
             return {}
-        capture_authorized = capture_enabled(p)
+        capture_authorized = route.capture == "project" and capture_enabled(p)
         if payload.get("hook_event_name") == "Stop" and capture_authorized:
             if settings_path is None or settings_sha256 is None:
                 raise ValueError("Exact project completion registration required")
@@ -717,8 +724,6 @@ def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_releas
     from agent_brain_client.runtime.delivery import schedule_project
 
     def stage():
-        if p["source_mode"] not in ("codex-hooks", "codex-project"):
-            return {"status": "recall-only", "data_transferred": False}
         if p["capture_policy"] is not None and settings_path is not None and settings_sha256 is not None:
             # Persist the pinned recovery route before durable content exists.
             # Registration failure follows the shared capture failure path,
@@ -739,7 +744,8 @@ def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_releas
                 raise ValueError("Pinned project settings required for delivery")
             schedule_project(p["device_home"], settings_path, settings_sha256, verified_release=verified_release)
 
-    items, diagnostic = handle(event, prompt=payload.get("prompt", ""), stage=stage,
+    items, diagnostic = handle(event, prompt=payload.get("prompt", ""),
+        stage=stage if route.capture == "project" else None,
         schedule=schedule, recall=lambda query: recall_within_hook(
             recalled, p, payload.get("session_id"), query))
     diagnostic["timing_ms"]["adapter_total_ms"] = round((time.monotonic() - started) * 1000, 3)
@@ -749,8 +755,6 @@ def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_releas
 
 
 def hook(p, *, settings_path=None, settings_sha256=None, verified_release=False):
-    if not active(p):
-        return {}
     from agent_brain_client.application.control import RequestControl
     control = RequestControl(25)
     try:

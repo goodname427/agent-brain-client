@@ -64,6 +64,7 @@ def native_services(*, verify_code=True):
         CollectionClient=lambda *args: CollectionClient(*args),
         eligible=lambda *args, **kwargs: eligible(*args, **kwargs),
         legacy=lambda *args: legacy(*args),
+        global_hook_route=global_hook_route,
         adapter=lambda *args: adapter(*args),
         submit_hook=lambda *args: submit_hook(*args),
         recall=lambda *args, **kwargs: recall(*args, **kwargs),
@@ -89,6 +90,18 @@ def eligible(value, cwd, *, prompt=False):
 
 def legacy(value, local):
     return routing.delegated_project(value, local)
+
+
+def global_hook_route(value, local, harness):
+    from agent_brain_client.adapters.storage.project_settings import (
+        project_hook_registration,
+        source_active,
+    )
+
+    return routing.global_hook_route(
+        value, local, harness, source_active=source_active,
+        registration=project_hook_registration,
+    )
 
 
 def adapter(value, local):

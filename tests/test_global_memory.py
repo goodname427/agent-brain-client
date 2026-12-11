@@ -147,14 +147,15 @@ class GlobalMemoryFixtures(unittest.TestCase):
                     normalized = dict(payload, cwd=ordinary)
                     self.assertIn('Synthetic result', output['hookSpecificOutput']['additionalContext'])
                     capture.assert_called_once_with(value, local, normalized)
-                    recall.assert_called_once_with(value, local, normalized, question, observe=None)
+                    recall.assert_called_once_with(value, local, normalized, question, observe=None, harness='codex')
                 else:
                     self.assertEqual(output, {})
                     capture.assert_not_called()
                     recall.assert_not_called()
 
     def test_owned_project_capture_is_not_duplicated(self):
-        local = self.origin('/synthetic/personal/one'); value = {'legacy_projects': [{'root': local['cwd']}]}
+        local = self.origin('/synthetic/personal/one')
+        value = {'device_home': str(self.root), 'legacy_projects': [{'root': local['cwd']}]}
         payload = {'cwd': local['cwd'], 'hook_event_name': 'Stop'}
         with patch.object(gm, 'eligible', return_value=local), patch.object(sys, 'stdin', type('Input', (), {'buffer': io.BytesIO(json.dumps(payload).encode())})()), patch.object(gm, 'submit_hook', side_effect=AssertionError('duplicate capture')):
             self.assertEqual(gm.hook(value), {})
@@ -200,7 +201,7 @@ class GlobalMemoryFixtures(unittest.TestCase):
         value = {'scope': self.scope, 'legacy_projects': [], 'device_home': str(self.root)}
         def stdin(): return type('Input', (), {'buffer': io.BytesIO(json.dumps(payload).encode())})()
         observations = []
-        with patch.object(gm, 'schedule_delivery'), patch.object(gm, 'eligible', return_value=local), patch.object(gm, 'submit_hook', return_value={'status': 'staged'}), patch.object(gm, 'settings_path', return_value=self.root/'settings.json'), patch('agent_brain_client.adapters.storage.recall_receipts.settings_path', return_value=self.root/'settings.json'), patch.object(gm, 'recall', return_value=[item]) as recall:
+        with patch.object(gm, 'schedule_delivery'), patch.object(gm, 'eligible', return_value=local), patch.object(gm, 'submit_hook', return_value={'status': 'staged'}), patch.object(gm, 'settings_path', return_value=self.root/'settings.json'), patch('agent_brain_client.adapters.storage.recall_receipts.settings_path', return_value=self.root/'settings.json'), patch('agent_brain_client.adapters.storage.project_settings.project_hook_registration', return_value=None), patch.object(gm, 'recall', return_value=[item]) as recall:
             with patch.object(sys, 'stdin', stdin()): result = gm.hook(value, observe=observations.append)
             self.assertEqual(recall.call_args.args[3], payload['prompt'])
             self.assertIn('do not apply to this project', result['hookSpecificOutput']['additionalContext'])

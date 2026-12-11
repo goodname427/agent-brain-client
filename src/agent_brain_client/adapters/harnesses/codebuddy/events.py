@@ -72,7 +72,7 @@ def capture_messages(core, value, local, payload, messages, phase, *, workspace=
     return result
 
 
-def hook(home, stream, *, core=None, defer=None, observe=None, verified_release=False):
+def hook(home, stream, *, core=None, defer=None, observe=None):
     from time import monotonic
     started = monotonic()
     core = core or (_ for _ in ()).throw(
@@ -92,32 +92,17 @@ def hook(home, stream, *, core=None, defer=None, observe=None, verified_release=
         "Stop",
     ):
         raise ValueError("Unsupported CodeBuddy hook event")
-    from agent_brain_client.adapters.storage.project_settings import source_active
     kind = payload["hook_event_name"]
     hook_output.designate_event(kind)
     local = core.eligible(value, payload.get("cwd"), prompt=kind == "UserPromptSubmit")
     if local is None:
         return {}, {"status": "outside-approved-source", "data_transferred": False}
-    if not source_active(home, local["cwd"], "codebuddy"):
-        return {}, {"status": "retained-project-source-stopped", "data_transferred": False}
-    # A bound project has its own pinned Hook and queue. Its presence is scoped
-    # to this host, so another host's project controls never suppress capture.
-    from agent_brain_client.adapters.storage.project_settings import project_settings, load as load_project
-    project_file = project_settings(home, payload["cwd"], harness="codebuddy")
-    if project_file.exists():
-        from agent_brain_client.adapters.harnesses.codebuddy.content_ports import CodeBuddyContentPorts
-        def locate(home, runtime, harness):
-            if harness != "codebuddy":
-                raise ValueError("CodeBuddy project binding required")
-            return CodeBuddyContentPorts.location(home, runtime)
-        project = load_project(project_file, metadata_io.digest(project_file.read_bytes()),
-                               locate=locate, verify_code=not verified_release)
-        if project["capture_policy"] is not None:
-            return {}, {"status": "project-source-delegated", "data_transferred": False}
+    route = core.global_hook_route(value, local, "codebuddy")
+    capture = route.capture == "global"
+    recall = route.recall == "global"
+    if not (capture or recall):
+        return {}, {"status": route.status, "data_transferred": False}
     session = session_id(payload.get("session_id"))
-    scope = value["scope"]
-    capture = select(scope, local) is not None
-    recall = kind == "UserPromptSubmit" and select(scope, local, recall=True) is not None
     # The host exports the selected project root to the Hook. Earlier hosts
     # expose the selected directory through their native event's cwd.
     workspace = host_workspace(selected_workspace(payload), local["cwd"])
