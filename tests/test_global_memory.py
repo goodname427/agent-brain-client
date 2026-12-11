@@ -201,7 +201,7 @@ class GlobalMemoryFixtures(unittest.TestCase):
         value = {'scope': self.scope, 'legacy_projects': [], 'device_home': str(self.root)}
         def stdin(): return type('Input', (), {'buffer': io.BytesIO(json.dumps(payload).encode())})()
         observations = []
-        with patch.object(gm, 'schedule_delivery'), patch.object(gm, 'eligible', return_value=local), patch.object(gm, 'submit_hook', return_value={'status': 'staged'}), patch.object(gm, 'settings_path', return_value=self.root/'settings.json'), patch('agent_brain_client.adapters.storage.recall_receipts.settings_path', return_value=self.root/'settings.json'), patch('agent_brain_client.adapters.storage.project_settings.project_hook_registration', return_value=None), patch.object(gm, 'recall', return_value=[item]) as recall:
+        with patch.object(gm, 'schedule_delivery'), patch.object(gm, 'eligible', return_value=local), patch.object(gm, 'submit_hook', return_value={'status': 'staged'}), patch.object(gm, 'settings_path', return_value=self.root/'settings.json'), patch('agent_brain_client.adapters.storage.recall_receipts.settings_path', return_value=self.root/'settings.json'), patch.object(gm, 'recall', return_value=[item]) as recall:
             with patch.object(sys, 'stdin', stdin()): result = gm.hook(value, observe=observations.append)
             self.assertEqual(recall.call_args.args[3], payload['prompt'])
             self.assertIn('do not apply to this project', result['hookSpecificOutput']['additionalContext'])
