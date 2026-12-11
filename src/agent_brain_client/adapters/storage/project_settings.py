@@ -243,12 +243,16 @@ def retained_controls(home, references, *, isolate_hosts=False):
 
 
 def project_settings(home, project, *, harness):
+    return _project_settings_path(home, str(canonical(project, existing=True)), harness)
+
+
+def _project_settings_path(home, project, harness):
     if harness not in ("codex", "codebuddy"):
         raise ValueError("Explicit project Harness required")
     return (
         canonical(home)
         / ".config/agent-brain-client/project-memory"
-        / (("codebuddy-" if harness == "codebuddy" else "") + digest(str(canonical(project, existing=True)).encode())[:24])
+        / (("codebuddy-" if harness == "codebuddy" else "") + digest(project.encode())[:24])
         / "settings.json"
     )
 
@@ -345,7 +349,9 @@ def installed_hook_pin(home, harness, settings_path):
 
 def project_hook_registration(home, cwd, harness):
     """Read routing facts for an installed project Hook of this host."""
-    file = project_settings(home, cwd, harness=harness)
+    # Admission already supplied the normalized cwd. Only inspect the native
+    # target once there is a project registration directory for this host.
+    file = _project_settings_path(home, cwd, harness)
     if not file.parent.exists():
         return None
     target, receipt = hook_registration(harness, file, cwd)
