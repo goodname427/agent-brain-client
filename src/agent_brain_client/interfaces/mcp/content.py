@@ -484,10 +484,18 @@ class ContentServer(Server):
         return self.adapter.refresh()
 
     def handle(self, request):
+        # CodeBuddy can pipeline tools/list with initialize and never retry it.
+        # Serving the scoped catalog after negotiation leaves tool calls gated
+        # on notifications/initialized.
+        catalog_ready = self.state == "ready" or (
+            self.state == "negotiated"
+            and self.managed_stdio
+            and getattr(getattr(self.adapter, "host", None), "name", None) == "codebuddy"
+        )
         if (
-            isinstance(request, dict)
+            catalog_ready
+            and isinstance(request, dict)
             and request.get("method") == "tools/list"
-            and self.state == "ready"
         ):
             keys(
                 request,

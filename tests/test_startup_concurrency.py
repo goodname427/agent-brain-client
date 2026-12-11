@@ -11,13 +11,14 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from agent_brain_client.adapters.platforms.filesystem import native_platform, private_directory, private_mode
 from agent_brain_client.adapters.packages.releases import ReleaseEngine, UpdateBlocked, atomic_json, digest
 from agent_brain_client.adapters.packages.client import CAPABILITIES, ClientReleases
-from agent_brain_client.interfaces.mcp.content import ContentServer
+from agent_brain_client.interfaces.mcp.content import ContentServer, ManagedContentServer
 from agent_brain_client.interfaces.mcp.server import serve
 from test_content_error_stages import Adapter
 
@@ -535,6 +536,48 @@ class EvidenceDiagnostics(unittest.TestCase):
         )
         self.assertTrue(result["isError"])
         self.assertEqual(result["structuredContent"]["error"]["stage"], "remote")
+
+    def test_codebuddy_can_list_scoped_tools_during_negotiation_but_cannot_call_them(self):
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "synthetic", "version": "1"},
+                },
+            },
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+            {
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "content_read", "arguments": {"kind": "memory", "id": "fixture"}},
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
+        ]
+        wire = b"".join(json.dumps(row).encode() + b"\n" for row in requests)
+        for host in ("codebuddy", "codex"):
+            with self.subTest(host=host):
+                adapter = Adapter()
+                adapter.host = SimpleNamespace(name=host)
+                adapter.methods = lambda: {"content_read"}
+                server = ManagedContentServer(adapter, "0.0.0", "initial")
+                output = io.StringIO()
+                serve(server, io.BytesIO(wire), output, managed_stdio=True)
+                entries = [json.loads(line) for line in output.getvalue().splitlines()]
+                replies = {row["id"]: row for row in entries}
+                self.assertEqual(replies[1]["error"]["code"], -32002)
+                self.assertEqual(replies[4]["error"]["code"], -32002)
+                self.assertEqual(adapter.calls, [])
+                tools = replies[5]["result"]
+                self.assertEqual([tool["name"] for tool in tools["tools"]], ["content_read"])
+                if host == "codebuddy":
+                    self.assertEqual(replies[3]["result"], tools)
+                else:
+                    self.assertEqual(replies[3]["error"]["code"], -32002)
 
     def test_pre_handshake_and_missing_tool_have_separate_safe_diagnostics(self):
         adapter = Adapter()
