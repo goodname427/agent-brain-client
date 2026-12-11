@@ -513,15 +513,9 @@ def _native_hook_timing(stages):
     reporter.join(timeout=0.01)
 
 
-def native_hook_startup(home, cwd, harness, project, saved):
-    """Select the serving snapshot after the approved MCP verifier is loaded."""
-    import sys
-    from time import monotonic
+def _native_hook_target(home, harness, project, saved):
     from agent_brain_client.adapters.storage.registration import registration
-    from agent_brain_client.application.control import CODEBUDDY_HOOK_START_ENV, RECALL_TIMING_ENV
 
-    started = monotonic()
-    timing = os.environ.get(RECALL_TIMING_ENV) == "1"
     current, _ = registration(home)
     if current != saved or harness not in ("codex", "codebuddy") or len(project) > 1:
         raise ValueError("Hook enrollment or route changed")
@@ -541,6 +535,8 @@ def native_hook_startup(home, cwd, harness, project, saved):
         )
     elif (active["version"] == "0.8.26"
           and (active["commit"], active["manifest_sha256"]) == _PUBLISHED_0826.get(channel.policy["platform"])):
+        import sys
+
         if project:
             from agent_brain_client.adapters.storage.project_settings import installed_hook_pin
 
@@ -549,10 +545,34 @@ def native_hook_startup(home, cwd, harness, project, saved):
         code = _LEGACY_HOOK
     else:
         raise ValueError("Verified Hook entry required")
+    return package, code
+
+
+def native_hook_startup(home, cwd, harness, project, saved):
+    """Select the serving snapshot after the approved MCP verifier is loaded."""
+    from time import monotonic
+
+    started = monotonic()
+    import sys
+    from agent_brain_client.adapters.platforms.processes import (
+        emit, native_output_deadline, submit_hook_remaining,
+    )
+    from agent_brain_client.adapters.platforms.filesystem import native_hook_launcher_elapsed
+    from agent_brain_client.application.control import CODEBUDDY_HOOK_START_ENV, RECALL_TIMING_ENV
+
+    timing = os.environ.get(RECALL_TIMING_ENV) == "1"
+    launcher_elapsed = native_hook_launcher_elapsed(os.getpid())
+    # The retained command uses the same stdin route for every event. Bound
+    # shared setup without inspecting the unapproved body or changing trust.
+    with native_output_deadline(submit_hook_remaining(launcher_elapsed, monotonic() - started)):
+        try:
+            package, code = _native_hook_target(home, harness, project, saved)
+        except Exception as error:
+            emit({})
+            print("agent-brain Hook launch unavailable: " + type(error).__name__, file=sys.stderr)
+            return 0
     verified = monotonic()
-    environment = None
-    if harness == "codebuddy":
-        environment = dict(os.environ, **{CODEBUDDY_HOOK_START_ENV: str(started)})
+    environment = dict(os.environ, **{CODEBUDDY_HOOK_START_ENV: str(started)})
     try:
         return subprocess.run(
             [sys.executable, "-X", "utf8", "-I", "-S", "-B", "-c", code,

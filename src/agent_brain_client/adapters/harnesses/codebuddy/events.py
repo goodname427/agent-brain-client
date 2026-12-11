@@ -94,6 +94,7 @@ def hook(home, stream, *, core=None, defer=None, observe=None, verified_release=
         raise ValueError("Unsupported CodeBuddy hook event")
     from agent_brain_client.adapters.storage.project_settings import source_active
     kind = payload["hook_event_name"]
+    hook_output.designate_event(kind)
     local = core.eligible(value, payload.get("cwd"), prompt=kind == "UserPromptSubmit")
     if local is None:
         return {}, {"status": "outside-approved-source", "data_transferred": False}

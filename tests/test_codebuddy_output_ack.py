@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 from agent_brain_client.adapters.harnesses.codebuddy import events
 from agent_brain_client.adapters.harnesses import hook_output
 from agent_brain_client.adapters.harnesses.hook_output import hook_context
+from agent_brain_client.adapters.platforms import processes
 from agent_brain_client.adapters.platforms.filesystem import locked, private_directory
 from agent_brain_client.adapters.storage import recall_receipts
 from agent_brain_client.adapters.storage.collection import settings_path
@@ -244,7 +245,7 @@ import threading
 import time
 
 sys.path.insert(0, sys.argv[1])
-from agent_brain_client.adapters.harnesses.hook_output import emit, native_output_deadline
+from agent_brain_client.adapters.platforms.processes import emit, native_output_deadline
 """ + _PIPE_FILL + """
 pipe = sys.argv[2]
 fill_unread_pipe(sys.stdout.fileno() if pipe == "stdout" else sys.stderr.fileno())
@@ -353,10 +354,41 @@ def _dispatch_native_hook(home, harness, settings):
     def test_flush_after_deadline_never_acknowledges_recall(self):
         clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 0.01, 1.01]))
         output = io.StringIO()
-        with (patch.object(hook_output, "time", clock), patch.object(sys, "stdout", output),
-              hook_output.native_output_deadline(1)):
+        with (patch.object(processes, "time", clock), patch.object(sys, "stdout", output),
+              processes.native_output_deadline(1)):
             self.assertFalse(hook_output.emit({"synthetic": True}))
         self.assertEqual(json.loads(output.getvalue()), {"synthetic": True})
+
+    def test_only_an_identified_non_submit_keeps_its_own_timeout(self):
+        child = """
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+from agent_brain_client.adapters.platforms.processes import designate_event, emit, native_output_deadline
+with native_output_deadline(.25, other_event_seconds=5):
+    designate_event(sys.argv[2])
+    time.sleep(.60)
+    emit({"completed": sys.argv[2]})
+"""
+        for event in ("UserPromptSubmit", "Stop", "SessionStart"):
+            with self.subTest(event=event):
+                stdout, stderr = self.run_undrained(child, event)
+                if event == "UserPromptSubmit":
+                    self.assertEqual(json.loads(stdout), {})
+                    self.assertTrue(json.loads(stderr)["output_unconfirmed"])
+                else:
+                    self.assertEqual(json.loads(stdout), {"completed": event})
+                    self.assertEqual(stderr, b"")
+
+    def test_submit_budget_charges_earliest_available_start_time(self):
+        with patch.object(processes.os, "name", "posix"):
+            self.assertEqual(processes.submit_hook_remaining(7, 2), 21)
+            self.assertEqual(processes.submit_hook_remaining(7, 9), 19)
+            self.assertEqual(processes.submit_hook_remaining(28.1, 1), 0)
+            self.assertAlmostEqual(processes.submit_hook_remaining(None, 7), 20.65)
+        with patch.object(processes.os, "name", "nt"):
+            self.assertAlmostEqual(processes.submit_hook_remaining(None, 7), 20.15)
 
 
 if __name__ == "__main__":
