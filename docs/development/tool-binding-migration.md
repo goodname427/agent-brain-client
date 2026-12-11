@@ -87,7 +87,13 @@ Mac 桌面随附的 Codex App Server `0.176.0-alpha.10` 隔离复测使用正式
 
 `mcpServerStatus/list` 可读原连接状态。`config/mcpServer/reload` 排队重建 MCP 连接。`experimentalFeature/enablement/set` 无法在受测进程中启用 `mcp_tool_list_changed`，独立发行版 `0.177.1` 仍默认关闭该开发中功能。Codex 支持默认原连接重列后，用原样的 0.8.50 运行包重跑普通更新，在同一次初始化后的原连接上确认发出通知、第二次 `tools/list` 返回 6 项、第一轮模型请求只含 6 项。同步验证在途读取、退役工具拒绝及 0.8.51 连续性。[App Server 接口](https://learn.chatgpt.com/docs/app-server#permissions-and-request-routing) · [Codex 0.177.1 功能定义](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/features/src/lib.rs#L1965-L1970)
 
+对已加载的隔离线程调用 `thread/resume` 并传入功能覆盖值时，随附 App Server 返回原线程，原连接仍只初始化一次，收到通知后没有重列。源码对有订阅者的已加载线程忽略配置覆盖。无订阅者的空闲线程可能被销毁重建。另一组隔离对照以一次 `server/discover` 协商 MCP `2026-07-28`，在 `tools/list` 声明 `ttlMs: 0` 和 `cacheScope: private`。保留同一 stdio 进程时，下一轮仍使用旧目录。从正式 0.8.50 启动的连接已协商旧协议。Codex 需要在处理同一连接的工具变更通知后失效该连接的工具缓存，并在下一轮构建模型工具声明前用该连接重列、按会话授权过滤。[已加载线程的 resume 实现](https://github.com/openai/codex/blob/rust-v0.176.0-alpha.10/codex-rs/app-server/src/request_processors/thread_processor.rs#L4898-L4952) · [MCP 缓存提示](https://py.sdk.modelcontextprotocol.io/client/caching/)
+
 CodeBuddy CLI 可能在握手期间并行发送 `initialize` 和 `tools/list`。旧 Worker 返回 `-32002`，宿主可能漏掉启动目录。受管 CodeBuddy Worker 在完成协商后直接返回原授权过滤后的目录，调用仍须等 `notifications/initialized`。CLI `2.180.0` 和 `2.191.0` 从候选启动后都能发现 6 项并完成读取。`2.191.0` 从正式 0.8.50 运行包沿原连接更新时，启动目录为空，首个后续模型工具搜索仍读到旧的 8 项。旧包收到的首个 `tools/list` 经夹具延后的对照中，`2.180.0` 复现了 8 → 6。正式旧进程已经处理过的握手无法由候选补写。
+
+在 CLI `2.191.0` 的完整升级时序里，原样转发和仅顺序化初次握手两组各只初始化一次。首个更新后工具搜索分别在更新返回约 0.06 秒及 0.33 秒开始，首条通知约在 1.48 秒及 4.04 秒送达。宿主随即在同一连接发出 `tools/list`，待 Worker 接管后获得 6 项，后续模型搜索也见到 6 项。另一组对照保留宿主握手顺序，在模型已见 8 项后走普通更新，等线路上实际返回 6 项再启动下一轮。模型工具数为 8 → 6 → 6，旧在途读取完成，后续读取由候选处理。对照仅读取线路结果，普通更新入口没有等待该结果。
+
+0.8.50 固定入口异步观察登记和活动包，并在安全交接后转发新版目录。该入口没有为更新器提供逐连接的目录就绪回执。后续若增加就绪协调，需要由宿主在发送下一轮前确认该连接已重列，或由预先部署的固定入口提供带版本的目录就绪状态给宿主消费。两条路径都要保留在途请求完成，并通过宿主真正收到的 `tools/list` 结果和下一轮模型声明验证，避免把 `update` 返回或等待固定秒数当作目录已经刷新。
 
 真实宿主复测隔离配置、HTTPS 对端和模型接收端。协议证据记录方向、方法、工具数和结果状态，模型接收端只比对工具声明。Windows 0.8.50 和 0.8.51 运行包的固定入口与候选字节相同，其 Windows Codex 原连接工具采纳仍须原生宿主验证。
 
