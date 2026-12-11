@@ -54,6 +54,7 @@ from agent_brain_client.adapters.installation.registry_format import (
     BLOCK,
     toml_replace,
     migration_config_matches,
+    mcp_entry,
     toml_equal,
 )
 from agent_brain_client.adapters.platforms.filesystem import (
@@ -311,7 +312,7 @@ def registered_context(home, metadata, config_image=None):
     """
     pinned_policy = policy_file(metadata["release_policy"], metadata["release_policy_sha256"], runtime_check=False)
     native = safe(pinned_policy["runtime"]["codex_home"])
-    recorded = tomllib.loads((raw(native / "config.toml") if config_image is None else config_image).decode()).get("mcp_servers", {}).get(NAME)
+    recorded = mcp_entry(raw(native / "config.toml") if config_image is None else config_image)
     if not isinstance(recorded, dict) or registered_mcp_digest(
         recorded
     ) != metadata.get("mcp_sha256"):
@@ -439,7 +440,7 @@ def prepare(home, package, policy_path, policy_sha, replace_existing=False, *, h
     config = native / "config.toml"
     registration = Path(home) / ".config/agent-brain-client/codex-mcp.json"
     before = raw(config)
-    old = tomllib.loads((before or b"").decode()).get("mcp_servers", {}).get(NAME)
+    old = mcp_entry(before or b"")
     if old is None:
         from agent_brain_client.adapters.storage.reinstallation import read_journal
 
@@ -1140,9 +1141,7 @@ def inspect(home):
                 # The transaction journal owns full byte images for recovery;
                 # runtime ownership covers only our exact MCP table. Codex may
                 # legitimately update model, UI or other unrelated settings.
-                current_mcp = (
-                    tomllib.loads(raw(path).decode()).get("mcp_servers", {}).get(NAME)
-                )
+                current_mcp = mcp_entry(raw(path))
                 if current_mcp != mcp or meta.get(
                     "mcp_sha256"
                 ) != registered_mcp_digest(current_mcp):
@@ -1173,10 +1172,7 @@ def inspect(home):
             or receipt.get("plan_sha256") != meta["plan_sha256"]
             or package_sha != meta["package_sha256"]
             or meta.get("mcp_sha256") != registered_mcp_digest(mcp)
-            or tomllib.loads(raw(native / "config.toml").decode())
-            .get("mcp_servers", {})
-            .get(NAME)
-            != mcp
+            or mcp_entry(raw(native / "config.toml")) != mcp
         ):
             raise InstallBlocked("Installed ownership drift")
         stage = "active-release-review-required"

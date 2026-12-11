@@ -4,15 +4,14 @@ import copy
 import json
 import os
 from pathlib import Path
-import tomllib
 
+from agent_brain_client.adapters.installation.registry_format import NAME
+from agent_brain_client.adapters.installation.registry_format import mcp_entry as entry
 from agent_brain_client.adapters.storage import metadata as io
 from agent_brain_client.adapters.storage.registration import CodexBindingStateBlocked
 from agent_brain_client.adapters.storage.host_files import host_image, host_plan, host_apply, host_restore
 from agent_brain_client.adapters.storage.toml_document import toml_replace, toml_remove
 from agent_brain_client.adapters.platforms.filesystem import private_directory, locked
-
-NAME = "agent_brain_server"
 
 
 def directory(home):
@@ -75,10 +74,6 @@ def native_home(home, runtime):
 def location(home, runtime):
     from agent_brain_client.adapters.storage.registration import content_location
     return content_location(home, runtime, "codex")
-
-
-def entry(raw):
-    return tomllib.loads(raw.decode()).get("mcp_servers", {}).get(NAME)
 
 
 def matches(actual, expected):

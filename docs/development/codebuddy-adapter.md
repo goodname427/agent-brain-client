@@ -34,7 +34,7 @@ Windows 网关使用继承原始 stdio 的子进程并透传退出码，POSIX �
 
 ## MCP 启动与更新
 
-公共启动器从发行策略登记的共享配置校验工具清单。新布局下该文件位于 Client 私有的 `shared-native`，Codex 与 CodeBuddy 分别验证各自宿主中的已登记启动命令。宿主显式关闭服务时拒绝启动。CodeBuddy 省略 `disabled` 或写回 `disabled: false` 时均可启动。
+公共启动器通过 `adapters/installation/registry_format.py` 读取发行策略登记的共享配置，并校验其中的授权工具表。CodeBuddy 启动路径无需加载 Codex 适配器。新布局下该文件位于 Client 私有的 `shared-native`，Codex 与 CodeBuddy 分别验证各自宿主中的已登记启动命令。宿主显式关闭服务时拒绝启动。CodeBuddy 省略 `disabled` 或写回 `disabled: false` 时均可启动。
 
 0.8.42 的正常更新会切换固定启动器。更新时只替换 CodeBuddy 回执拥有的字段，并保留 IDE 写回的开关和描述。更新完成后，宿主重新连接 MCP 才会使用新的固定入口。
 

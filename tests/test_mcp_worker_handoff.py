@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
+import shlex
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -556,10 +558,32 @@ class ManualUpdateFixture(unittest.TestCase):
         fixture.materials["dependencies"].update(
             python=str(python), python_sha256=hashlib.sha256(python.read_bytes()).hexdigest(),
         )
-        self.assertTrue(fixture.run_wizard()["installed"])
+        self.assertTrue(self.install_fixture(fixture)["installed"])
         self.python = str(python)
         self.fixture = fixture
         self.home = fixture.home
+
+    def install_fixture(self, fixture):
+        return fixture.run_wizard()
+
+    def assert_tool_served(self, entry, harness, version="0.8.25"):
+        child, exchange = self.start_registered(entry)
+        exchange("initialize", INIT)
+        exchange("notifications/initialized", notification=True)
+        self.assertEqual([tool["name"] for tool in exchange("tools/list")["tools"]], ["content_catalog"])
+        result = exchange("tools/call", {"name": "content_catalog"})
+        self.assertEqual((result["harness"], result["worker_version"]), (harness, version))
+        child.stdin.close()
+        self.assertEqual(child.wait(timeout=8), 0)
+
+    def assert_startup_refused(self, entry):
+        result = subprocess.run(
+            [entry["command"], *entry["args"]], input=b"", capture_output=True, timeout=10,
+            env={**entry.get("env", {}), "HOME": str(self.home), "LANG": "en_US.UTF-8"},
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(json.loads(result.stderr.splitlines()[-1])["status"], "verified-startup-unavailable")
 
     @staticmethod
     def worker_source():
@@ -630,7 +654,7 @@ write_response(sys.stdout, {
 serve(Worker(), sys.stdin.buffer, sys.stdout, managed_stdio=True)
 '''
 
-    def packages(self, channel, installed, *, replace_launcher=False):
+    def packages(self, channel, installed, *, replace_launcher=False, synthetic_worker=True):
         from agent_brain_client.adapters.packages.client import launcher_package_files
         from agent_brain_client.adapters.packages.releases import digest
 
@@ -638,7 +662,8 @@ serve(Worker(), sys.stdin.buffer, sys.stdout, managed_stdio=True)
         payload = {name: (installed / name).read_bytes() for name in files}
         content = "src/agent_brain_client/interfaces/mcp/content.py"
         old_contents = dict(payload)
-        old_contents[content] = self.worker_source()
+        if synthetic_worker:
+            old_contents[content] = self.worker_source()
         next_contents = dict(old_contents)
         next_contents[content] += b"\n# Updated synthetic worker.\n"
         if replace_launcher:
@@ -666,9 +691,13 @@ serve(Worker(), sys.stdin.buffer, sys.stdout, managed_stdio=True)
     def start_registered(self, registered):
         self.assertEqual(registered["command"], self.python)
         command = [registered["command"], *registered["args"]]
+        # The exact published-release regression also uses this helper.
+        native = self.fixture.native
+        if native == self.home / ".config/agent-brain-client/shared-native":
+            native = self.home / ".codex"
         environment = {
             "HOME": str(self.home),
-            "CODEX_HOME": str(self.home / ".codex" if self.shared_control else self.fixture.native),
+            "CODEX_HOME": str(native),
             "LANG": "en_US.UTF-8",
             **registered.get("env", {}),
         }
@@ -727,7 +756,7 @@ serve(Worker(), sys.stdin.buffer, sys.stdout, managed_stdio=True)
 
         return child, exchange
 
-    def codebuddy_registration(self, *, surface="cli", replace_launcher=False):
+    def codebuddy_registration(self, *, surface="cli", replace_launcher=False, synthetic_worker=True):
         from agent_brain_client.adapters.harnesses.codebuddy import configuration as host
         from agent_brain_client.adapters.packages.client import ClientReleases
         from agent_brain_client.adapters.packages.frozen import freeze_code, runtime_pins
@@ -744,7 +773,10 @@ serve(Worker(), sys.stdin.buffer, sys.stdout, managed_stdio=True)
         state = self.home / ".config/agent-brain-client"
         registration = metadata.private_json(state / "codex-mcp.json")
         channel = ClientReleases(registration["release_policy"], registration["release_policy_sha256"])
-        active = self.packages(channel, Path(registration["package"]), replace_launcher=replace_launcher)
+        active = self.packages(
+            channel, Path(registration["package"]), replace_launcher=replace_launcher,
+            synthetic_worker=synthetic_worker,
+        )
         source = Path(active["package"])
         pins = runtime_pins(source)
         settings_file = settings_path(self.home)
@@ -875,8 +907,6 @@ class ManualUpdateTests(ManualUpdateFixture):
         self.assertIsNone(child.poll())
 
     def run_codebuddy_hook(self, receipt):
-        import shlex
-
         from agent_brain_client.adapters.storage import metadata
         from agent_brain_client.runtime.delivery import directory
 
@@ -1025,42 +1055,95 @@ class ManualUpdateTests(ManualUpdateFixture):
         self.assertFalse(allowed(changed_entry, dict(desired, args=[str(Path(changed_entry["package"]) / entry)])))
 
 
-class SharedControlStartupTests(ManualUpdateFixture):
+class CodeBuddyOnlyStartupTests(ManualUpdateFixture):
     shared_control = True
 
-    def assert_tool_served(self, entry, harness, version="0.8.25"):
-        child, exchange = self.start_registered(entry)
-        exchange("initialize", INIT)
-        exchange("notifications/initialized", notification=True)
-        self.assertEqual([tool["name"] for tool in exchange("tools/list")["tools"]], ["content_catalog"])
-        result = exchange("tools/call", {"name": "content_catalog"})
-        self.assertEqual((result["harness"], result["worker_version"]), (harness, version))
-        child.stdin.close()
-        self.assertEqual(child.wait(timeout=8), 0)
+    def install_fixture(self, fixture):
+        from agent_brain_client.adapters.storage.private_files import save
+        from agent_brain_client.runtime import installation
 
-    def assert_startup_refused(self, entry):
-        result = subprocess.run(
-            [entry["command"], *entry["args"]], input=b"", capture_output=True, timeout=10,
-            env={**entry.get("env", {}), "HOME": str(self.home), "LANG": "en_US.UTF-8"},
-        )
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertEqual(result.stdout, b"")
-        self.assertEqual(json.loads(result.stderr.splitlines()[-1])["status"], "verified-startup-unavailable")
+        identity = fixture.home / "synthetic-mcp-identity.json"
+        helper = Path(fixture.materials["credential_helper"])
+        helper.write_text("#!/bin/sh\nexec /bin/cat " + shlex.quote(str(identity)) + "\n")
+        fixture.materials["helper_sha256"] = hashlib.sha256(helper.read_bytes()).hexdigest()
+
+        export = installation.export
+
+        def export_without_codex_imports(source, output, **options):
+            manifest = export(source, output, **options)
+            # Pin the blocker into the normal bootstrap and its derived
+            # releases so it also runs in isolated authority subprocesses.
+            member = "src/agent_brain_client/adapters/harnesses/codex/__init__.py"
+            adapter = output / member
+            blocked = b'raise AssertionError("CodeBuddy startup imported the Codex adapter")\n'
+            adapter.write_bytes(blocked)
+            manifest["files"][member] = hashlib.sha256(blocked).hexdigest()
+            (output / "export-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+            return manifest
+
+        with patch.object(installation, "export", side_effect=export_without_codex_imports):
+            installed = super().install_fixture(fixture)
+        save(identity, {"record": fixture.backend.record})
+        return installed
 
     def test_codebuddy_only_uses_shared_catalog_and_accepts_default_switch(self):
         from agent_brain_client.adapters.harnesses.codebuddy import configuration as host
+        from agent_brain_client.adapters.installation.registry_format import NAME
 
-        _, _, config = self.codebuddy_registration(surface="ide")
+        _, _, config = self.codebuddy_registration(surface="ide", synthetic_worker=False)
+        registry = tomllib.loads(self.fixture.config.read_text(encoding="utf-8"))
+        allowed = registry["mcp_servers"][NAME]["enabled_tools"]
+        self.assertIn("content_catalog", allowed)
+
+        def assert_catalog_served(entry):
+            child, exchange = self.start_registered(entry)
+            initialized = exchange("initialize", INIT)
+            self.assertEqual(initialized["serverInfo"]["name"], "agent-brain-content")
+            exchange("notifications/initialized", notification=True)
+            names = [tool["name"] for tool in exchange("tools/list")["tools"]]
+            self.assertCountEqual(names, allowed)
+            child.stdin.close()
+            self.assertEqual(child.wait(timeout=8), 0)
+
         self.assertFalse((self.home / ".codex").exists())
+        self.assertFalse((self.home / ".config/agent-brain-client/codex/registration.json").exists())
         native = host.Document(host.read_host(config))
         entry = native.value["mcpServers"][host.NAME]
         self.assertNotIn("disabled", entry)
-        self.assert_tool_served(entry, "codebuddy")
+        assert_catalog_served(entry)
         config.write_text(native.patch(("mcpServers", host.NAME), dict(
             entry, disabled=False, description="IDE metadata",
         )), encoding="utf-8")
-        self.assert_tool_served(entry, "codebuddy")
+        assert_catalog_served(entry)
         self.assertFalse((self.home / ".codex").exists())
+
+    def test_shared_pause_and_unverified_tool_changes_refuse_startup(self):
+        from agent_brain_client.adapters.harnesses.codebuddy import configuration as host
+        from agent_brain_client.adapters.installation.registry_format import NAME, toml_replace
+
+        _, _, config = self.codebuddy_registration(surface="ide")
+        entry = host.Document(host.read_host(config)).value["mcpServers"][host.NAME]
+        shared = self.fixture.config
+        before = shared.read_text(encoding="utf-8")
+        registered = tomllib.loads(before)["mcp_servers"][NAME]
+        self.assertIn("content_catalog", registered["enabled_tools"])
+        self.assertNotIn("fixture_unregistered", registered["enabled_tools"])
+        for changes in (
+            {"enabled": False},
+            {"enabled_tools": [*registered["enabled_tools"], "fixture_unregistered"]},
+        ):
+            with self.subTest(changes=changes):
+                shared.write_text(
+                    toml_replace(before, ("mcp_servers", NAME), dict(registered, **changes)),
+                    encoding="utf-8",
+                )
+                self.assert_startup_refused(entry)
+        shared.write_text(before, encoding="utf-8")
+        self.assert_tool_served(entry, "codebuddy")
+
+
+class SharedControlStartupTests(ManualUpdateFixture):
+    shared_control = True
 
     def test_each_host_uses_its_own_binding_and_cannot_start_with_disabled_or_changed_command(self):
         from agent_brain_client.adapters.harnesses.codebuddy import configuration as host
