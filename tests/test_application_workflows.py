@@ -80,6 +80,8 @@ class MaintenancePorts:
         self.hook_error = None
         self.tools_before = ["synthetic"]
         self.tools_after = self.tools_before
+        self.launcher_before = "a" * 64
+        self.launcher_after = self.launcher_before
 
     def recover_hooks(self, *, check_only):
         self.calls.append(("recover-hooks", check_only))
@@ -98,7 +100,9 @@ class MaintenancePorts:
     def load_registration(self):
         self.calls.append("registration")
         return RegisteredInstallation(
-            "synthetic-platform", True, {"registered_tool_count": 1}, "codex"
+            "synthetic-platform", True, {"registered_tool_count": 1}, "codex",
+            launcher_pin=self.launcher_before if self.active["version"] == "1.0.0"
+            else self.launcher_after,
         )
 
     def environment(self):
@@ -222,6 +226,7 @@ class ApplicationWorkflows(unittest.TestCase):
         self.assertEqual(value["status"], "client-update-updated")
         self.assertTrue(value["active_package_changed"])
         self.assertIsNone(value["reload_required"])
+        self.assertIsNone(value["reload_check"]["fixed_mcp_launcher_changed"])
         self.assertEqual(
             ports.calls,
             [
@@ -242,6 +247,7 @@ class ApplicationWorkflows(unittest.TestCase):
         ports.tools_after = ["new", "retained"]
         value = ClientUpdate(ports).run("update")
         self.assertTrue(value["registered_tool_list_changed"])
+        self.assertFalse(value["reload_check"]["fixed_mcp_launcher_changed"])
         self.assertEqual(value["reload_check"]["host_tool_list_refresh"], "pending-verification")
         self.assertEqual(value["reload_check"]["host_tool_visibility"], "unknown")
         self.assertIsNone(value["reload_required"])
@@ -278,11 +284,20 @@ class ApplicationWorkflows(unittest.TestCase):
         self.assertEqual(value["reload_check"]["host_tool_list_refresh"], "not-needed-for-this-update")
         self.assertNotIn("MCP servers", value["next_action"])
 
+    def test_changed_fixed_launcher_does_not_imply_a_new_worker_on_the_old_connection(self):
+        ports = MaintenancePorts()
+        ports.launcher_after = "b" * 64
+        value = ClientUpdate(ports).run("update")
+        self.assertTrue(value["reload_check"]["fixed_mcp_launcher_changed"])
+        self.assertIsNone(value["reload_required"])
+        self.assertIn("An existing connection still runs the launcher it started with", value["next_action"])
+
     def test_read_only_check_does_not_infer_host_refresh(self):
         ports = MaintenancePorts()
         ports.tools_after = ["new"]
         value = ClientUpdate(ports).run("check-update")
         self.assertNotIn("registered_tool_list_changed", value)
+        self.assertIsNone(value["reload_check"]["fixed_mcp_launcher_changed"])
         self.assertEqual(value["reload_check"]["host_tool_list_refresh"], "unknown")
         self.assertNotIn("MCP servers", value["next_action"])
 

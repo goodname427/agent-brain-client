@@ -21,6 +21,7 @@ class RegisteredInstallation:
     supported: bool
     launcher: dict
     transport_adapter: str
+    launcher_pin: str | None = None
 
 
 class UpdateChannel(Protocol):
