@@ -52,6 +52,18 @@ The default is unified cross-project retrieval for approved future sources. User
 
 For an owner who explicitly approves all local future conversations with no directory exclusions, configure `--include-root / --non-project-root /`. Directory approval is separate from per-memory relevance or applicability.
 
+## Global and project Hooks
+
+An installed project Hook handles its own host's events at the registered
+project directory. A read-only project Hook handles recall for that host. A
+stopped project Hook has no global fallback for that host. The other host
+keeps its own project registration or approved global route.
+
+Original Codex project delegations still apply. A retired Codex registration
+from a confirmed handover is skipped so the approved global Hook can continue
+collecting. These choices apply to new Hook events. Existing queues keep their
+original identities and delivery routes.
+
 ## Use/control
 
 ```sh
