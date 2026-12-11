@@ -15,7 +15,7 @@ from agent_brain_client.adapters.storage import (
     registration as registration_store,
     metadata as metadata_io,
 )
-from agent_brain_client.adapters.harnesses.hook_output import hook_context
+from agent_brain_client.adapters.harnesses.hook_output import designate_event, hook_context
 from agent_brain_client.adapters.storage.workspace_identity import host_workspace
 
 ROOT = Path(__file__).resolve().parents[5]
@@ -83,6 +83,8 @@ def hook(value, *, services, observe=None):
     if len(raw) > 1048576:
         raise ValueError("Bounded native payload required")
     payload = json.loads(raw, object_pairs_hook=metadata_io.unique)
+    kind = payload.get("hook_event_name")
+    designate_event(kind)
     # Codex reports the host-selected cwd. The command's cwd remains the
     # independent admission check, including when Windows uses another spelling.
     selected_cwd = ordinary_drive_path(payload.get("cwd"))
@@ -91,7 +93,6 @@ def hook(value, *, services, observe=None):
         if workspace is None or host_workspace(local["cwd"], selected_cwd) != workspace:
             return {}
     payload["cwd"] = local["cwd"]
-    kind = payload.get("hook_event_name")
     from agent_brain_client.application.memory.lifecycle import handle
 
     scope = value["scope"]

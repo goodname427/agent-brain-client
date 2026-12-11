@@ -680,6 +680,10 @@ def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_releas
     if len(raw) > 1048576:
         raise ValueError("Bounded native payload required")
     payload = json.loads(raw, object_pairs_hook=unique)
+    from agent_brain_client.adapters.harnesses.hook_output import designate_event, recall_within_hook
+
+    event = payload.get("hook_event_name")
+    designate_event(event)
     if p["harness"] == "codebuddy":
         from agent_brain_client.adapters.harnesses.codebuddy import project_configuration as native
         from agent_brain_client.adapters.harnesses.codebuddy.transcript import PendingTranscript
@@ -709,7 +713,6 @@ def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_releas
     if cwd != root:
         return {}
     payload["cwd"] = p["project_root"]
-    event = payload.get("hook_event_name")
     from agent_brain_client.application.memory.lifecycle import handle
     from agent_brain_client.runtime.delivery import schedule_project
 
@@ -737,7 +740,8 @@ def hook_payload(p, *, settings_path=None, settings_sha256=None, verified_releas
             schedule_project(p["device_home"], settings_path, settings_sha256, verified_release=verified_release)
 
     items, diagnostic = handle(event, prompt=payload.get("prompt", ""), stage=stage,
-        schedule=schedule, recall=lambda query: recalled(p, payload.get("session_id"), query))
+        schedule=schedule, recall=lambda query: recall_within_hook(
+            recalled, p, payload.get("session_id"), query))
     diagnostic["timing_ms"]["adapter_total_ms"] = round((time.monotonic() - started) * 1000, 3)
     print(json.dumps(dict(operation="native-lifecycle", harness=p["harness"] + "-project", **diagnostic)), file=sys.stderr)
     extra = context(p, items)
