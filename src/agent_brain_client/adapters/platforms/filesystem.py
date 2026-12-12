@@ -50,13 +50,13 @@ def native_platform():
     return sys.platform + "-" + machine
 
 
-def native_hook_launcher_elapsed():
+def native_hook_launcher_elapsed(verifier_pid=None):
     """Read the verified Hook launcher process age without asking the host."""
-    parent = os.getppid()
+    verifier_pid = os.getppid() if verifier_pid is None else verifier_pid
     if os.name == "nt":
         from agent_brain_client.adapters.platforms.windows.filesystem import native_hook_shell_elapsed
 
-        return native_hook_shell_elapsed(parent)
+        return native_hook_shell_elapsed(verifier_pid)
     if sys.platform != "darwin":
         return None
 
@@ -82,7 +82,7 @@ def native_hook_launcher_elapsed():
     libproc.proc_pidpath.restype = ctypes.c_int
     details = ProcessDetails()
     size = ctypes.sizeof(details)
-    if libproc.proc_pidinfo(parent, 3, 0, ctypes.byref(details), size) != size or details.parent <= 1:
+    if libproc.proc_pidinfo(verifier_pid, 3, 0, ctypes.byref(details), size) != size or details.parent <= 1:
         return None
     launcher = details.parent
     path = ctypes.create_string_buffer(4096)
