@@ -14,6 +14,7 @@ from agent_brain_client.adapters.installation.launcher_update import can_retain_
 from agent_brain_client.adapters.packages.client import (
     ClientReleases,
     HTTPS_CONTENT_CAPABILITIES,
+    MCP_LAUNCHER_ENTRY,
     dependency_environment,
     CHECK_UPDATE_COMMAND,
     UPDATE_COMMAND,
@@ -73,17 +74,17 @@ class RegisteredClientInstallation:
                 manifest if manifest.exists() else launcher / "export-manifest.json"
             )
         )
+        package = record.get("manifest", record)
         return RegisteredInstallation(
             self.policy["platform"],
             self.policy["capabilities"] == HTTPS_CONTENT_CAPABILITIES,
             {
                 "registered_launcher_package": self.meta["package"],
-                "registered_launcher_version": record.get("manifest", record).get(
-                    "version"
-                ),
+                "registered_launcher_version": package.get("version"),
                 "registered_tool_count": len(mcp["enabled_tools"]),
             },
             self.policy["adapter"],
+            launcher_pin=package["files"].get(MCP_LAUNCHER_ENTRY),
         )
 
     @contextmanager

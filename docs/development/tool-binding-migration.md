@@ -75,6 +75,14 @@ CodeBuddy Code CLI 2.185.0 的隔离 Agent 也执行了一次正式 0.8.30 → 0
 
 `client_runtime.reload_required` 仅表示 MCP Worker（`reload_required_scope=mcp-worker`）；`false` 不表示宿主已更新工具名单。`host_tool_visibility` 保持未知，由同一会话读回核实。固定入口已有的 `notifications/tools/list_changed`、请求排空和授权过滤保持不变，避免仅为报告变化而更换运行中的启动器。
 
+### #321 从正式 0.8.51 保留原连接
+
+原连接用它启动时的固定入口执行本机 `--private-stdio plan`。如果更新将登记切到字节不同的固定入口，旧入口即使还能完成在途请求，也会拒绝为新包生成 Worker 计划。旧连接排队的新请求无法分派。原进程无法在升级后加载不同的固定启动器代码；要让正式 0.8.50 和 0.8.51 的原连接采用本次兼容候选，候选保留这两版的同一份固定入口，继续核验包、登记、权限、协议和缓存 ABI。
+
+`reload_check.fixed_mcp_launcher_changed` 比较更新前后已验证的固定入口摘要。只变登记路径或工具名称时，只要入口字节相同，结果就是 `false`。只读检查、恢复先前未完成的启动器事务，或任一侧无法确认时保持 `null`。该字段描述磁盘登记，原连接实际运行的 Worker 仍用新一轮的 `client_runtime` 核实。发布前可用 `test_mcp_single_entry_release.PublishedMacMigration.test_official_0851_hands_off_on_the_original_fixed_launcher` 从正式 Mac `client-0.8.51-macos` 对象复验。
+
+Worker 已空闲退出时，0.8.51 固定入口只能由下一条宿主请求唤醒。Client 可以在同一连接交接 Worker、继续执行工具权限并发送标准工具变更通知。Codex 何时重新请求并向模型发布工具表取决于宿主。在本机 Codex 默认设置下，用实际模型请求核对工具表，收到通知本身不能完成验收。
+
 
 ### 从 0.8.48 迁移到修复后的固定启动器
 

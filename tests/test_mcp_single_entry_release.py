@@ -350,6 +350,109 @@ class DynamicSingleEntryPair(SingleEntryFixture):
 class PublishedMacMigration(unittest.TestCase):
     """Exercise the registered command with an exact public predecessor."""
 
+    def test_official_0851_hands_off_on_the_original_fixed_launcher(self):
+        import platform
+        import shlex
+
+        from agent_brain_client.adapters.installation import installation
+        from agent_brain_client.adapters.packages.client import ClientReleases, MCP_LAUNCHER_ENTRY
+        from agent_brain_client.adapters.packages.releases import GitReleaseSource, atomic_json, digest
+        from agent_brain_client.adapters.platforms.credentials import canonical
+        from agent_brain_client.adapters.storage import private_files
+        from agent_brain_client.runtime import installation as wizard
+        from agent_brain_client.runtime.updates import manage_update
+        from dev.build.package import release
+        from test_mac_first_install import FirstInstall
+        from test_mcp_worker_handoff import ManualUpdateTests
+
+        if platform.machine().lower() != "arm64":
+            self.skipTest("Uses the official Mac arm64 runtime")
+        source = Path(__file__).resolve().parents[1]
+        git = ["/usr/bin/git", "-C", str(source)]
+        prior_commit = "c5754f406ad84f87e3d6cdd514211569ff0909cd"
+        available = subprocess.run([*git, "cat-file", "-e", prior_commit], capture_output=True)
+        if available.returncode:
+            self.skipTest("Fetch the official client-0.8.51-macos release object")
+
+        def old_file(name):
+            return subprocess.check_output([*git, "show", f"{prior_commit}:{name}"])
+
+        prior_manifest = json.loads(old_file("releases/manifest.json"))
+        fixture = FirstInstall("test_first_install_cli_emits_onboard_handoff_without_importing")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.fixture()
+        fixture.runtime.stop()
+        self.fixture, self.home, self.shared_control = fixture, fixture.home, False
+        self.python = str(Path(sys.executable).resolve(strict=True))
+        identity = self.home / "synthetic-mcp-identity.json"
+        helper = Path(fixture.materials["credential_helper"])
+        helper.write_text("#!/bin/sh\nexec /bin/cat " + shlex.quote(str(identity)) + "\n")
+        fixture.materials["helper_sha256"] = digest(helper.read_bytes())
+        fixture.materials["dependencies"].update(
+            python=self.python, python_sha256=digest(Path(self.python).read_bytes()),
+        )
+        connection = fixture.base / "connection.json"
+        connection.write_bytes(canonical(dict(fixture.connection, endpoint="https://127.0.0.1:1")))
+        fixture.connection, fixture.connection_sha = wizard.connection_file(connection)
+
+        def exact_bootstrap(_source, output, **_options):
+            for name in (*prior_manifest["files"], "export-manifest.json"):
+                target = output / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(old_file(name))
+
+        with (
+            patch.object(GitReleaseSource, "latest", return_value=(prior_commit, prior_manifest, old_file)),
+            patch.object(wizard, "export", side_effect=exact_bootstrap),
+        ):
+            installed = fixture.run_wizard(updater=None)
+        self.assertTrue(installed["installed"], installed)
+        private_files.save(identity, {"record": fixture.backend.record})
+        registry = self.home / ".config/agent-brain-client/codex-mcp.json"
+        original = private_files.private_json(registry)
+        _, command, _, _ = installation.registered_context(self.home, original)
+        channel = ClientReleases(original["release_policy"], original["release_policy_sha256"])
+        atomic_json(channel.engine.local / "startup-check.json", {
+            "policy_sha256": digest(json.dumps(channel.policy, sort_keys=True).encode()),
+            "checked_at": time.time(),
+        })
+
+        bundle = fixture.base / "candidate"
+        manifest = release(source, bundle, "0.8.52", "personal-content-https", "darwin-arm64")
+        self.assertEqual(
+            manifest["files"][MCP_LAUNCHER_ENTRY], prior_manifest["files"][MCP_LAUNCHER_ENTRY]
+        )
+        next_commit = "b" * 40
+        channel.engine.source = SimpleNamespace(
+            latest=lambda: (next_commit, manifest, lambda name: (bundle / name).read_bytes())
+        )
+        child, exchange = ManualUpdateTests.start_registered(self, command)
+        exchange("initialize", INIT)
+        exchange("notifications/initialized", notification=True)
+        before = {tool["name"] for tool in exchange("tools/list")["tools"]}
+
+        def worker():
+            # The deliberately unavailable HTTPS peer keeps this package test offline.
+            # An actual tool request still returns the executing worker's receipt.
+            response = exchange("tools/call", {
+                "name": "content_read",
+                "arguments": {"kind": "memory", "id": "synthetic-memory"},
+            })
+            return response["structuredContent"]["client_runtime"]
+
+        self.assertEqual(len(before), 6)
+        self.assertEqual(worker()["running_worker_commit"], prior_commit)
+        result = manage_update(self.home, "update", channel_factory=lambda *args: channel)
+        self.assertEqual(result["status"], "client-update-updated", result)
+        self.assertFalse(result["reload_check"]["fixed_mcp_launcher_changed"])
+        self.assertEqual(private_files.private_json(registry), original)
+        wait_until(lambda: worker()["running_worker_commit"] == next_commit, timeout=20)
+        runtime = worker()
+        self.assertEqual(runtime["running_worker_version"], "0.8.52")
+        self.assertEqual(set(runtime["offered_tools"]), before)
+        self.assertIsNone(child.poll())
+
     def test_exact_0827_migration_and_business_update(self):
         import platform
         import shlex

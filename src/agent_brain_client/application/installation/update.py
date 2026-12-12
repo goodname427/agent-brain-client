@@ -41,8 +41,10 @@ class ClientUpdate:
         result["reload_required"] = None
         result["reload_reason"] = "running-worker-unobserved"
         tool_list_changed = result.get("registered_tool_list_changed")
+        fixed_launcher_changed = result.get("fixed_mcp_launcher_changed")
         result["reload_check"] = {
             "active_package_changed": result.get("active_package_changed"),
+            "fixed_mcp_launcher_changed": fixed_launcher_changed,
             "mcp_registration_changed": result.get(
                 "mcp_registration_changed", result.get("bootstrap_registration_changed")
             ),
@@ -70,8 +72,12 @@ class ClientUpdate:
                     if result.get("update_available")
                     else "The verified local package is ready. "
                 )
-                + "Call an already available Agent Brain MCP tool and inspect its fresh client_runtime. "
-                "If client_runtime.reload_required is false, no MCP worker reload is needed. A compatible worker can take over the same connection after in-flight work completes. "
+                + (
+                    "This update changed the fixed MCP launcher. An existing connection still runs the launcher it started with. "
+                    if fixed_launcher_changed is True else
+                    "Call an already available Agent Brain MCP tool and inspect its fresh client_runtime. "
+                    "If client_runtime.reload_required is false, no MCP worker reload is needed. A compatible worker can take over the same connection after in-flight work completes. "
+                )
                 + (
                     "The registered MCP tool list changed. Host tool refresh is not yet verified, even if the new worker is already running. "
                     "Compare the tools visible in this session with offered_tools. If they still differ, wait for in-flight calls and use the host's MCP refresh "
@@ -79,8 +85,7 @@ class ClientUpdate:
                     if tool_list_changed else
                     "Check actual session tools against offered_tools if availability is unclear. "
                 )
-                + "If the supervisor itself changed, reconnect once using the new registration. "
-                "Report same-session use as incomplete if the host cannot refresh or the next tool call fails. If the worker, commit or session tools are unobservable, report them as unknown. "
+                + "Report same-session use as incomplete if the host cannot refresh or the next tool call fails. If the worker, commit or session tools are unobservable, report them as unknown. "
                 "Hook configuration/trust and mapped Rules/Skills have separate host loading states; review them only when changed. "
                 "Do not infer model context loading from a package or worker version."
             )
@@ -151,7 +156,8 @@ class ClientUpdate:
                     )
                 hook_changed = True
                 result["native_changed"] = True
-            if self.installation.handover_pending():
+            recovering_launcher = self.installation.handover_pending()
+            if recovering_launcher:
                 if action != "update":
                     return dict(
                         result,
@@ -172,6 +178,7 @@ class ClientUpdate:
                     result, reason=state.get("reason", "verified-installation-required")
                 )
             registration = self.installation.load_registration()
+            before_launcher_pin = registration.launcher_pin
             result.update(registration.launcher)
             if not registration.supported:
                 return dict(result, reason="existing-https-installation-required")
@@ -301,6 +308,10 @@ class ClientUpdate:
                 try:
                     registration = self.installation.load_registration()
                     result.update(registration.launcher)
+                    if (
+                        not recovering_launcher and before_launcher_pin and registration.launcher_pin
+                    ):
+                        result["fixed_mcp_launcher_changed"] = before_launcher_pin != registration.launcher_pin
                     result["tool_discovery"] = self.installation.tool_discovery(after)
                 except (OSError, ValueError, KeyError, TypeError, RuntimeError):
                     return dict(
