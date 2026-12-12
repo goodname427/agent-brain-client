@@ -32,7 +32,20 @@ from agent_brain_client.adapters.storage import metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = "src/agent_brain_client/runtime/host_binding.py"
+VERIFIER = "src/agent_brain_client/adapters/installation/launcher_update.py"
 EVENTS = {"SessionStart": "session_start", "UserPromptSubmit": "user_prompt_submit", "Stop": "stop"}
+
+SLOW_VERIFIER = '''
+_real_native_hook_target = _native_hook_target
+def _native_hook_target(home, harness, project, saved):
+    from time import sleep
+    (Path(home) / "synthetic-verifier-entered").touch()
+    sleep(15)
+    return _real_native_hook_target(home, harness, project, saved)
+
+from agent_brain_client.adapters.platforms import processes
+processes.SUBMIT_HOOK_SECONDS = 3
+'''
 
 TIMED_HOOK = '''
 _real_run_native_hook = run_native_hook
@@ -41,22 +54,26 @@ def run_native_hook(home, harness, settings=None):
     from urllib.request import build_opener, ProxyHandler
     from agent_brain_client.adapters.harnesses import hook_output
     from agent_brain_client.adapters.harnesses.codebuddy import events, transcript
+    from agent_brain_client.adapters.platforms import processes
     from agent_brain_client.adapters.platforms.filesystem import native_hook_launcher_elapsed
     from agent_brain_client.adapters.server.http import ReadHTTPHandler
     from agent_brain_client.application import control
     from agent_brain_client.runtime import collection as core
 
-    if harness == "codebuddy" and native_hook_launcher_elapsed() is None:
+    if native_hook_launcher_elapsed() is None:
         raise AssertionError("Native Hook launcher start time unavailable")
     mode, endpoint = json.loads((Path(home) / "synthetic-hook-mode.json").read_text())
     # Use real budgets for successful work. Shorten only the injected fault
     # and leave time for the real setup and loopback transport on a busy runner.
     if mode == "stalled-recall":
-        real_control = control.RequestControl
-        control.RequestControl = lambda seconds: real_control(min(seconds, 3))
+        processes.SUBMIT_HOOK_SECONDS = 5
     if mode in ("stalled-schedule", "stalled-after-output"):
-        real_watchdog = hook_output.native_output_deadline
-        hook_output.native_output_deadline = lambda seconds: real_watchdog(min(seconds, 6))
+        processes.SUBMIT_HOOK_SECONDS = 6
+    if mode == "blocked-output":
+        if os.environ.get("SYNTHETIC_FULL_BUDGET") != "1":
+            processes.SUBMIT_HOOK_SECONDS = 3
+        real_emit = hook_output.emit
+        hook_output.emit = lambda output: real_emit(dict(output, synthetic_padding="x" * 1048576))
 
     def capture(*args, **kwargs):
         time.sleep(0.02)
@@ -86,6 +103,9 @@ def run_native_hook(home, harness, settings=None):
     transcript.observe = lambda *args, **kwargs: "unavailable"
     core.schedule_delivery = schedule
     core.recall = recall
+    if settings is not None:
+        from agent_brain_client.runtime import project_memory
+        project_memory.recalled = recall
     if mode == "stalled-after-output":
         def stall_on_ack(value, receipt):
             if receipt["output_written"]:
@@ -178,7 +198,7 @@ class StableHooks(unittest.TestCase):
         self.config = self.native / "config.toml"
         self.hook_dir = private_directory(self.state / "global-memory")
 
-    def release(self, version, commit, *, instrument=True, extra=b""):
+    def release(self, version, commit, *, instrument=True, extra=b"", verifier_extra=b""):
         # Only dispatch is instrumented. The real release engine, manifest,
         # bootstrap, quoting and subprocess all execute in the synthetic home.
         source = (self.bundle / ENTRY).read_bytes()
@@ -187,11 +207,14 @@ class StableHooks(unittest.TestCase):
                  f'    print(json.dumps(dict(version={version!r}, harness=harness, input=sys.stdin.read())))\n'
                  '    return 0\n').encode()
         edit = source + (probe if instrument else b"") + extra
-        files = dict(self.files, **{ENTRY: digest(edit)})
+        overrides = {ENTRY: edit}
+        if verifier_extra:
+            overrides[VERIFIER] = (self.bundle / VERIFIER).read_bytes() + verifier_extra
+        files = dict(self.files, **{name: digest(raw) for name, raw in overrides.items()})
         manifest = dict(schema=1, version=version, channel="stable", core_api=1, state_schema=1,
                         python_min="3.11", capabilities=HTTPS_CONTENT_CAPABILITIES, files=files, migrations=[])
         engine = self.channel.engine
-        package = engine.prepare(commit, manifest, lambda name: edit if name == ENTRY else (self.bundle / name).read_bytes())
+        package = engine.prepare(commit, manifest, lambda name: overrides[name] if name in overrides else (self.bundle / name).read_bytes())
         pointer = dict(version=version, commit=commit, package=str(package),
                        manifest_sha256=digest(json.dumps(manifest, sort_keys=True).encode()))
         engine.set_active(pointer)
@@ -208,21 +231,59 @@ class StableHooks(unittest.TestCase):
         metadata.write(self.registration, dict(metadata.private_json(self.registration),
                                               package=str(package), package_sha256=digest(encode(files))))
 
-    def run_hook(self, command, *, harness="codex", payload="合成", timing=False, timeout=45):
+    def hook_argv(self, command, harness):
         if os.name == "nt" and harness == "codex":
             # Codex 0.167.0-alpha.3.2 passes an outer-quoted raw argument to cmd.exe /C.
             shell = subprocess.list2cmdline([os.environ["COMSPEC"]])
             argv = f'{shell} /C "{command}"'
             self.assertLessEqual(len(argv.encode("utf-16le")) // 2, 8191)
-        else:
-            argv = command if os.name == "nt" else shlex.split(command)
+            return argv
+        return command if os.name == "nt" else shlex.split(command)
+
+    def hook_env(self, timing):
         environment = dict(os.environ)
         if timing:
             environment.update(HOME=str(self.home), USERPROFILE=str(self.home), CODEX_HOME=str(self.native),
                                CODEBUDDY_PROJECT_DIR=str(self.home), AGENT_BRAIN_RECALL_TIMING="1")
+        return environment
+
+    def run_hook(self, command, *, harness="codex", payload="合成", timing=False, timeout=45):
+        argv = self.hook_argv(command, harness)
+        environment = self.hook_env(timing)
         result = subprocess.run(argv, input=payload, encoding="utf-8", cwd=self.home, env=environment,
                                 capture_output=True, check=True, timeout=timeout)
         return json.loads(result.stdout), result.stderr
+
+    def run_hook_with_unread_stdout(self, command, harness, payload):
+        timeout = 30 if os.environ.get("SYNTHETIC_FULL_BUDGET") == "1" else 9
+        env = self.hook_env(True)
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(payload.encode())
+            stdin.seek(0)
+            with subprocess.Popen(self.hook_argv(command, harness), stdin=stdin,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  cwd=self.home, env=env) as process:
+                try:
+                    status = process.wait(timeout=timeout)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    stdout, stderr = process.communicate(timeout=15)
+        self.assertEqual(status, 0, stderr)
+        self.assertIn(b"synthetic_padding", stdout)
+        self.assertLess(len(stdout), 1048576, "Fixture stdout was not blocked")
+        return stderr.decode()
+
+    def test_registered_validation_timeout_fails_open_before_payload(self):
+        self.release("0.8.50", "2" * 40, verifier_extra=SLOW_VERIFIER.encode())
+        command = hook_launcher.native_hook_command(self.home, "codex")
+        payload = json.dumps({"hook_event_name": "UserPromptSubmit"})
+        output, stderr = self.run_hook(command, payload=payload, timeout=8)
+        self.assertEqual(output, {})
+        self.assertTrue((self.home / "synthetic-verifier-entered").exists())
+        row = json.loads(stderr)
+        self.assertEqual(row["operation"], "native-hook-deadline")
+        self.assertTrue(row["output_unconfirmed"])
 
     def test_registered_submit_preserves_capture_and_bounds_slow_recall_and_child_wait(self):
         saw_stalled_read = threading.Event()
@@ -247,17 +308,18 @@ class StableHooks(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
+                release = self.release("0.8.50", "2" * 40, instrument=False, extra=TIMED_HOOK.encode())
                 self._exercise_timed_submit(server.server_port, saw_stalled_read)
+                self._exercise_project_submit(release, server.server_port, saw_stalled_read)
             finally:
                 unblock.set()
                 server.shutdown()
                 thread.join()
 
     def _exercise_timed_submit(self, port, saw_stalled_read):
-        self.release("0.8.50", "2" * 40, instrument=False, extra=TIMED_HOOK.encode())
         for harness in ("codebuddy", "codex"):
             command = hook_launcher.native_hook_command(self.home, harness)
-            for mode in ("normal", "stalled-recall", "stalled-schedule", "stalled-after-output"):
+            for mode in ("normal", "stalled-recall", "stalled-schedule", "stalled-after-output", "blocked-output"):
                 if mode == "stalled-after-output" and harness != "codex":
                     continue
                 with self.subTest(harness=harness, mode=mode):
@@ -272,6 +334,15 @@ class StableHooks(unittest.TestCase):
                     scheduled.unlink(missing_ok=True)
                     saw_stalled_read.clear()
                     started = time.monotonic()
+                    if mode == "blocked-output":
+                        stderr = self.run_hook_with_unread_stdout(command, harness, payload)
+                        self.assertTrue(staged.exists() and scheduled.exists(), stderr)
+                        self._assert_unconfirmed_output(stderr, started, harness, "global")
+                        receipt = json.loads((self.hook_dir / "last-recall.json").read_text())
+                        self.assertEqual(receipt["status"], "context-prepared")
+                        self.assertFalse(receipt["output_written"])
+                        self.assertFalse((self.hook_dir / ("prompt-" + receipt["request_key"] + ".json")).exists())
+                        continue
                     output, stderr = self.run_hook(command, harness=harness, payload=payload, timing=True, timeout=30)
                     self.assertTrue(staged.exists() and scheduled.exists(), stderr)
                     rows = [json.loads(line) for line in stderr.splitlines()]
@@ -291,7 +362,8 @@ class StableHooks(unittest.TestCase):
                         self.assertTrue(saw_stalled_read.is_set())
                         self.assertEqual(lifecycle["recall_status"], "unavailable")
                         sample = json.loads((self.hook_dir / "last-recall-timing.json").read_text())
-                        self.assertLess(sample["first_read_budget_ms"]["socket_ms"], 3000)
+                        self.assertGreater(sample["first_read_budget_ms"]["socket_ms"], 0)
+                        self.assertLess(sample["first_read_budget_ms"]["socket_ms"], 4250)
                         receipt = json.loads((self.hook_dir / "last-recall.json").read_text())
                         self.assertEqual(receipt["status"], "failed")
                         self.assertFalse(receipt["output_written"])
@@ -303,6 +375,54 @@ class StableHooks(unittest.TestCase):
                         self.assertEqual(output, {})
                     self.assertNotIn(str(self.home), stderr)
                     self.assertNotIn("Synthetic current question", stderr)
+
+    def _assert_unconfirmed_output(self, stderr, started, harness, scope):
+        rows = [json.loads(line) for line in stderr.splitlines()]
+        deadline, = [row for row in rows if row.get("operation") == "native-hook-deadline"]
+        self.assertTrue(deadline["output_unconfirmed"])
+        self.assertFalse(any(row.get("status") == "hook-output-written" for row in rows))
+        if os.environ.get("SYNTHETIC_FULL_BUDGET") == "1":
+            elapsed = time.monotonic() - started
+            self.assertGreater(elapsed, 25)
+            self.assertLess(elapsed, 30)
+            print(f"{harness} {scope} blocked stdout elapsed {elapsed:.3f}s", file=sys.stderr)
+
+    def _exercise_project_submit(self, release, port, saw_stalled_read):
+        from agent_brain_client.adapters.storage.project_settings import hook_registration, project_settings
+
+        for harness in ("codex", "codebuddy"):
+            settings = project_settings(self.home, self.home, harness=harness)
+            script = Path(release["package"]) / "src/agent_brain_client/interfaces/cli/project.py"
+            for action, arguments in (("setup", ["--output", str(settings)]), ("install", [])):
+                configured = subprocess.run(
+                    [sys.executable, "-I", "-B", str(script), action, "--harness", harness,
+                     "--device-home", str(self.home), "--project-root", str(self.home), *arguments],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(configured.returncode, 0, configured.stdout + configured.stderr)
+            target, _ = hook_registration(harness, settings, self.home)
+            groups = json.loads(target.read_bytes())["hooks"]["UserPromptSubmit"]
+            command = groups[0]["hooks"][0]["command"]
+            for mode in ("normal", "stalled-recall", "blocked-output"):
+                with self.subTest(harness=harness, scope="project", mode=mode):
+                    (self.home / "synthetic-hook-mode.json").write_text(
+                        json.dumps([mode, f"http://127.0.0.1:{port}"]))
+                    payload = json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": str(self.home),
+                                          "session_id": "synthetic-session", "turn_id": mode, "generation_id": mode,
+                                          "prompt": "Synthetic current question"})
+                    saw_stalled_read.clear()
+                    if mode == "blocked-output":
+                        started = time.monotonic()
+                        stderr = self.run_hook_with_unread_stdout(command, harness, payload)
+                        self._assert_unconfirmed_output(stderr, started, harness, "project")
+                        continue
+                    output, stderr = self.run_hook(command, harness=harness, payload=payload, timing=True, timeout=12)
+                    if mode == "stalled-recall":
+                        self.assertTrue(saw_stalled_read.is_set())
+                        self.assertEqual(output, {})
+                        self.assertIn('"recall_status": "unavailable"', stderr)
+                    else:
+                        self.assertIn("Synthetic recalled memory", output["hookSpecificOutput"]["additionalContext"])
 
     def test_post_migration_update_keeps_real_trust_keys_and_executes_active_release(self):
         from types import SimpleNamespace

@@ -14,6 +14,8 @@ from agent_brain_client.adapters.platforms.filesystem import (
     private_mode,
 )
 from agent_brain_client.adapters.packages.frozen import runtime_pins
+from agent_brain_client.application.collection.routing import ProjectHookRegistration
+from agent_brain_client.domain.scopes import ordinary_drive_path
 
 ROOT = Path(__file__).resolve().parents[4]
 ENTRY = ROOT / "src/agent_brain_client/interfaces/cli/project.py"
@@ -148,11 +150,16 @@ def load(path, sha, *, locate, verify_code=True, use_registration=False):
     return p
 
 
-def active(p):
+def locally_enabled(p):
     marker = Path(p["off_file"])
     global_marker = marker.with_name("global-memory.off")
-    if (not p["enabled"] or marker.exists() or marker.is_symlink()
-            or global_marker.exists() or global_marker.is_symlink()):
+    return p["enabled"] and not any(
+        fence.exists() or fence.is_symlink() for fence in (marker, global_marker)
+    )
+
+
+def active(p):
+    if not locally_enabled(p):
         return False
     if p["recall_policy"]:
         value = private_json(p["recall_policy"], p["recall_policy_sha256"])
@@ -236,12 +243,16 @@ def retained_controls(home, references, *, isolate_hosts=False):
 
 
 def project_settings(home, project, *, harness):
+    return _project_settings_path(home, str(canonical(project, existing=True)), harness)
+
+
+def _project_settings_path(home, project, harness):
     if harness not in ("codex", "codebuddy"):
         raise ValueError("Explicit project Harness required")
     return (
         canonical(home)
         / ".config/agent-brain-client/project-memory"
-        / (("codebuddy-" if harness == "codebuddy" else "") + digest(str(canonical(project, existing=True)).encode())[:24])
+        / (("codebuddy-" if harness == "codebuddy" else "") + digest(project.encode())[:24])
         / "settings.json"
     )
 
@@ -334,6 +345,27 @@ def installed_hook_pin(home, harness, settings_path):
         raise ValueError("Project Hook identity changed")
     target, receipt = hook_registration(harness, settings_path, saved["project_root"])
     return _hook_receipt_pin(harness, target, receipt)
+
+
+def project_hook_registration(home, cwd, harness):
+    """Read routing facts for an installed project Hook of this host."""
+    # Admission already supplied the normalized cwd. Only inspect the native
+    # target once there is a project registration directory for this host.
+    file = _project_settings_path(home, cwd, harness)
+    if not file.parent.exists():
+        return None
+    target, receipt = hook_registration(harness, file, cwd)
+    if not receipt.exists():
+        return None  # Prepared settings alone do not own the native Hook.
+    pin = _hook_receipt_pin(harness, target, receipt)
+    saved = private_json(file, pin)
+    if (project_harness(saved) != harness or saved["device_home"] != str(home)
+            or ordinary_drive_path(saved["project_root"]) != ordinary_drive_path(cwd)
+            or type(saved["enabled"]) is not bool):
+        raise ValueError("Project Hook identity changed")
+    return ProjectHookRegistration(
+        str(file), pin, saved["source_mode"], locally_enabled(saved)
+    )
 
 
 def _hook_receipt_pin(harness, target, receipt):

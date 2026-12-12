@@ -28,6 +28,9 @@ PERSONAL_MANAGED = (
 )
 
 
+def mcp_entry(config):
+    """Read the MCP table from a shared registry or native TOML image."""
+    return tomllib.loads(config.decode()).get("mcp_servers", {}).get(NAME)
 
 
 def sha(raw):
@@ -65,7 +68,7 @@ def migration_config_matches(config, current, expected_sha, state, receipt):
             # An unusable unrelated journal is not evidence. Only the exact
             # original image hash can authorize the semantic baseline below.
             continue
-    actual = tomllib.loads(current.decode()).get("mcp_servers", {}).get(NAME)
+    actual = mcp_entry(current)
     for journal in journals:
         before = journal.get("before", {}).get(str(config))
         host = journal.get("host", {}).get(str(config), {})
@@ -82,7 +85,7 @@ def migration_config_matches(config, current, expected_sha, state, receipt):
                 continue
             if sha(original) != expected_sha:
                 continue
-            expected = tomllib.loads(original.decode()).get("mcp_servers", {}).get(NAME)
+            expected = mcp_entry(original)
             if not isinstance(expected, dict) or not isinstance(actual, dict):
                 return False
             if expected.get("enabled") is True and actual.get("enabled") is False:
