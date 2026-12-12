@@ -15,7 +15,7 @@ from agent_brain_client.adapters.storage import (
     registration as registration_store,
     metadata as metadata_io,
 )
-from agent_brain_client.adapters.harnesses.hook_output import hook_context
+from agent_brain_client.adapters.harnesses.hook_output import designate_event, hook_context
 from agent_brain_client.adapters.storage.workspace_identity import host_workspace
 
 ROOT = Path(__file__).resolve().parents[5]
@@ -74,15 +74,19 @@ def hook(value, *, services, observe=None):
     from time import monotonic
     started = monotonic()
     local = services.eligible(value, os.getcwd(), prompt=True)
-    if local is None or services.legacy(value, local) is not None:
+    if local is None:
         return {}
-    from agent_brain_client.adapters.storage.project_settings import source_active
-    if not source_active(value["device_home"], local["cwd"], "codex"):
+    route = services.global_hook_route(value, local, "codex")
+    capture = route.capture == "global"
+    recall = route.recall == "global"
+    if not (capture or recall):
         return {}
     raw = sys.stdin.buffer.read(1048577)
     if len(raw) > 1048576:
         raise ValueError("Bounded native payload required")
     payload = json.loads(raw, object_pairs_hook=metadata_io.unique)
+    kind = payload.get("hook_event_name")
+    designate_event(kind)
     # Codex reports the host-selected cwd. The command's cwd remains the
     # independent admission check, including when Windows uses another spelling.
     selected_cwd = ordinary_drive_path(payload.get("cwd"))
@@ -91,14 +95,10 @@ def hook(value, *, services, observe=None):
         if workspace is None or host_workspace(local["cwd"], selected_cwd) != workspace:
             return {}
     payload["cwd"] = local["cwd"]
-    kind = payload.get("hook_event_name")
     from agent_brain_client.application.memory.lifecycle import handle
 
-    scope = value["scope"]
-    capture = select(scope, local) is not None
     if not capture and kind != "UserPromptSubmit":
         return {}
-    recall = kind == "UserPromptSubmit" and select(scope, local, recall=True) is not None
     initialized = monotonic()
     items, diagnostic = handle(
         kind, prompt=payload.get("prompt", ""),

@@ -265,18 +265,20 @@ def foreground_binding(registered, harness, runtime):
     """Keep the verified command identity across application-managed catalog updates."""
     from agent_brain_client.interfaces.mcp.launcher import runtime_fingerprint
 
-    from agent_brain_client.adapters.harnesses.codex import binding
     from agent_brain_client.adapters.installation.installation import registered_mcp_digest
+    from agent_brain_client.adapters.installation.registry_format import mcp_entry
 
     package, metadata, entries = registered
     entry_path = str(Path(package) / MCP_LAUNCHER_ENTRY)
     home = Path(runtime["device_home"])
     shared = private_files.safe(Path(runtime["codex_home"]) / "config.toml")
-    content_entry = binding.entry(binding.read(shared))
+    content_entry = mcp_entry(private_files.raw(shared) or b"")
     if not isinstance(content_entry, dict) or registered_mcp_digest(content_entry) != metadata["mcp_sha256"]:
         raise UpdateBlocked("Verified Content registration required")
     watch = [shared]
     if harness == "codex":
+        from agent_brain_client.adapters.harnesses.codex import binding
+
         native = binding.native_home(home, runtime) / "config.toml"
         host_entries = [(str(native), entries)]
         if native != shared:
